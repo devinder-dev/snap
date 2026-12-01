@@ -77,6 +77,12 @@ jobs:
           bun install --frozen-lockfile
           bunx tsc --noEmit
 
+      # The app's quiet retry, with a fake fetch: a crashed copy exactly when
+      # the app catches up after a reconnect, which a live test hits only by luck.
+      - name: App unit tests
+        working-directory: snap
+        run: bun test
+
   stack:
     name: Whole stack + e2e
     runs-on: ubuntu-24.04

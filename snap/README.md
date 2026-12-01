@@ -58,6 +58,13 @@ disconnected: on every reconnect the provider fires `connected` and the lists re
 When the access token expires the socket's handshake is refused; `lib/realtime.ts`
 refreshes the token and reconnects, and signs out only if the refresh fails too.
 
+A server copy that just crashed can still get requests for about 1.5 seconds. The
+reads the screens make after a reconnect (friends, friend requests, conversations,
+messages, inbox) therefore retry quietly on a network error, 502, 503 or 504, at
+200, 400 and 600 ms plus a little random delay. Nothing else retries: `getSnap`
+marks the snap viewed, and a repeated write could send a message twice. The test
+is `lib/api.real.test.ts` (`bun test`).
+
 **Rules the assignment binds us to**, worth re-reading before you change `lib/`:
 - Never change field names, status codes or URLs.
 - Never call `fetch` outside `lib/`.
