@@ -12,7 +12,7 @@ Internet -> shared Traefik :443 -> edge -> API x3 -> private -> Postgres
                                            +-----> Oracle Object Storage
 ```
 
-- **External network.** `edge` is a shared Docker bridge created outside Snap. Traefik finds the `snap-api-v2` router by its Docker labels and forwards to port 3000 on that bridge. For example, `SNAP_HOST=snap.example.test` only matches requests for that host. Only trusted projects should join the bridge. Snap trusts one forwarded-IP hop because the edge proxy is its public entry point.
+- **External network.** `edge` is a shared Docker bridge created outside Snap. Traefik finds the `snap-api-v3` router by its Docker labels and forwards to port 3000 on that bridge. For example, `SNAP_HOST=snap.example.test` only matches requests for that host. Only trusted projects should join the bridge. Snap trusts one forwarded-IP hop because the edge proxy is its public entry point.
 - **Private network.** Snap creates an internal bridge for services such as Postgres. The database and broker attach only to it. Snap publishes no host ports. The API reaches Oracle through `edge` and the worker, sweep and e2e use `outbound`, a regular bridge with an internet route. No other project needs access to the private bridge.
 - **Image by SHA.** The full Git commit hash in `SNAP_SHA` selects a specific release, such as the image tagged with the checkout's 40-character commit. The app tag runs API, worker and sweep. The tools tag runs migrations, e2e and demo seeding. Both are multi-platform releases.
 - **Memory limit.** Docker applies a ceiling to each container. For example, each API copy can use up to 256 MiB. The six long-running containers total 2,432 MiB of limits. With the host and edge measured at about 460 MiB, that leaves roughly 1.2 GiB on the 4 GiB VM before on-demand tools. RabbitMQ alarms at 512 MiB, below its 768 MiB limit. Measure baseline use and headroom before the proof. An alarm causes the API to drop live pushes without losing the HTTP write.
@@ -38,7 +38,7 @@ docker compose --env-file .env -f compose.prod.yml run --rm seed-demo
 
 Generate the database and broker passwords with separate `openssl rand -hex 32` calls. Hex characters work both as passwords and inside the connection URLs. Use a separate random registration code and JWT secret. Set `SNAP_DEMO_PASSWORD` to seed the three demo accounts. Anna and Ben start as mutual friends. Cara starts with nobody. Rerunning seeds the Anna–Ben friendship without removing relationships made during a demo.
 
-On the public host, `curl -fsS https://<host>/health` checks liveness, and `/health/ready` checks Postgres, RabbitMQ, and the relay on the responding copy. Docker probes `/health/traffic` and Traefik uses the resulting container health. The traffic probe only reads local drain state. Migrations run as a one-shot service. The Postgres and RabbitMQ named volumes survive a normal Compose stop or down. Reuse the same project name and the same volume credentials when starting again.
+On the public host, `curl -fsS https://<host>/health` checks liveness, and `/health/ready` checks Postgres, RabbitMQ, and the relay on the responding copy. Docker and Traefik both probe `/health/traffic`. It answers 503 while a copy drains, and after a (re)start until the copy has once been fully ready (at most 10 seconds). After that it only reads local drain state. Migrations run as a one-shot service. The Postgres and RabbitMQ named volumes survive a normal Compose stop or down. Reuse the same project name and the same volume credentials when starting again.
 
 ### Rehearsal measurements
 
@@ -59,13 +59,40 @@ copy died only from Docker's events, and until then it still sends requests to
 it. The phones reconnected within that gap, their catch-up reads failed, and
 the chat showed an error banner that stayed. Two fixes close the gap:
 
-- **Edge.** The `snap-retry` middleware resends a request to another copy, but
+- **Edge.** The retry middleware resends a request to another copy, but
   only when not one byte of it reached the dead one. A message can't be sent
   twice and a snap can't be marked viewed twice. A 500 from Snap is not retried.
 - **App.** The five catch-up reads retry quietly at 200, 400 and 600 ms, each
   plus up to 100 ms of random delay so that many phones don't retry at the same
   moment (`snap/lib/api.real.ts`, tested in `snap/lib/api.real.test.ts`). The
   chat also reloads when a push arrives while its error banner shows.
+
+The next crash test found two more gaps. A restarted copy can come back on a new
+IP, and requests to the old one waited for Traefik's 30-second connect timeout:
+one signup took 33.5 seconds. The shared edge now gives up a connection after
+2 seconds. In the crash after that, the slowest request took 2.1 seconds, but 3 of
+565 requests still failed in the first 3 seconds:
+
+- **Retries kept the old list.** A request keeps the server list it started with,
+  even while it is retried. In a local rehearsal on Traefik v3.7.19, the list
+  changed to "live copy only" at 2.2 seconds, and a request that was still
+  retrying kept trying the dead copies until it failed at 3.1 seconds. So Traefik
+  now also asks each copy itself, every second, on `/health/traffic`. A copy that
+  fails is marked down inside that same list, so a request being retried skips
+  it. The retry tries up to 6 times, starting 500 ms apart, and starts no new try
+  more than 5 seconds after the request. When 2 of 3 copies crashed under steady
+  traffic, the errors went from 93 of 348 requests (old retry), to 8 (health check
+  only), to 4 (both). The last 4 were sent at the moment of the crash, to a copy
+  that already had them, and no proxy may safely resend those.
+- **A copy took traffic too early.** Docker called a restarted copy healthy
+  0.15 seconds before it had connected to RabbitMQ, and a live push sent through
+  it then would have been lost. Now `/health/traffic` answers 503 until the copy
+  has once been fully ready, or for at most 10 seconds
+  (`backend/src/http/health.ts`, tested in `health.test.ts`).
+
+Traefik's passive health check was not used. It counts every 5xx answer as a
+failure, so one endpoint with a bug, or `/health/ready` during a RabbitMQ
+outage, could take healthy copies out of rotation.
 
 ## Oracle photo storage
 

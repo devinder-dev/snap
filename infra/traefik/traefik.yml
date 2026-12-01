@@ -14,6 +14,14 @@ entryPoints:
         # phone connection (anything under about 1.4 Mbit/s).
         readTimeout: 300s
 
+# How long Traefik waits to connect to a copy (default 30 s), as on the shared
+# edge. A crashed copy's address answers nothing, and a request sent there
+# would wait the whole time. Copies on the same machine connect in well under a
+# millisecond, so 2 s fails fast and lets the retry pick a live copy.
+serversTransport:
+  forwardingTimeouts:
+    dialTimeout: 2s
+
 providers:
   docker:
     # Only containers labelled traefik.enable=true get traffic, never

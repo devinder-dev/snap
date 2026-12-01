@@ -100,19 +100,28 @@ services:
       traefik.enable: "true"
       traefik.docker.network: edge
       # During a deploy, old and new copies run side by side. If they define the same
-      # router differently, Traefik deletes it and every request gets a 404. So a router
-      # whose labels change gets the next -vN name; the service labels stay the same.
-      traefik.http.routers.snap-api-v2.rule: "Host(`${SNAP_HOST:?Set SNAP_HOST}`)"
-      traefik.http.routers.snap-api-v2.entrypoints: websecure
-      traefik.http.routers.snap-api-v2.service: snap-api
-      traefik.http.routers.snap-api-v2.middlewares: snap-retry
-      traefik.http.services.snap-api.loadbalancer.server.port: "3000"
-      # A crashed copy stays in Traefik's list for about 1.5 s, until Docker's event arrives.
+      # router, service or middleware differently, Traefik deletes it and every request
+      # gets a 404. So whichever of the three changes gets the next -vN name, and so does
+      # the router that uses it.
+      traefik.http.routers.snap-api-v3.rule: "Host(`${SNAP_HOST:?Set SNAP_HOST}`)"
+      traefik.http.routers.snap-api-v3.entrypoints: websecure
+      traefik.http.routers.snap-api-v3.service: snap-api-v2
+      traefik.http.routers.snap-api-v3.middlewares: snap-retry-v2
+      traefik.http.services.snap-api-v2.loadbalancer.server.port: "3000"
+      # Traefik asks each copy itself every second, so a crashed or draining copy is
+      # out within about a second, without waiting for Docker's events (which Traefik
+      # applies at most every 2 s). This also reaches requests already being retried:
+      # those keep the server list they started with, but see the copies marked down.
+      traefik.http.services.snap-api-v2.loadbalancer.healthcheck.path: /health/traffic
+      traefik.http.services.snap-api-v2.loadbalancer.healthcheck.interval: 1s
+      traefik.http.services.snap-api-v2.loadbalancer.healthcheck.timeout: 1s
       # Retry sends a request to another copy only if not one byte of it reached the dead
       # one, so a POST can't be sent twice and a snap can't be marked viewed twice.
-      # No status codes: a real 500 from our code stays visible.
-      traefik.http.middlewares.snap-retry.retry.attempts: "3"
-      traefik.http.middlewares.snap-retry.retry.initialinterval: "100ms"
+      # No status codes: a real 500 from our code stays visible. 6 tries starting 500 ms
+      # apart outlast the first health check; none starts more than 5 s after the request.
+      traefik.http.middlewares.snap-retry-v2.retry.attempts: "6"
+      traefik.http.middlewares.snap-retry-v2.retry.initialinterval: 500ms
+      traefik.http.middlewares.snap-retry-v2.retry.timeout: 5s
 
   worker:
     <<: *runtime
