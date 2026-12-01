@@ -12,7 +12,7 @@ Internet -> shared Traefik :443 -> edge -> API x3 -> private -> Postgres
                                            +-----> Oracle Object Storage
 ```
 
-- **External network.** `edge` is a shared Docker bridge created outside Snap. Traefik finds the `snap-api` router by its Docker labels and forwards to port 3000 on that bridge. For example, `SNAP_HOST=snap.example.test` only matches requests for that host. Only trusted projects should join the bridge. Snap trusts one forwarded-IP hop because the edge proxy is its public entry point.
+- **External network.** `edge` is a shared Docker bridge created outside Snap. Traefik finds the `snap-api-v2` router by its Docker labels and forwards to port 3000 on that bridge. For example, `SNAP_HOST=snap.example.test` only matches requests for that host. Only trusted projects should join the bridge. Snap trusts one forwarded-IP hop because the edge proxy is its public entry point.
 - **Private network.** Snap creates an internal bridge for services such as Postgres. The database and broker attach only to it. Snap publishes no host ports. The API reaches Oracle through `edge` and the worker, sweep and e2e use `outbound`, a regular bridge with an internet route. No other project needs access to the private bridge.
 - **Image by SHA.** The full Git commit hash in `SNAP_SHA` selects a specific release, such as the image tagged with the checkout's 40-character commit. The app tag runs API, worker and sweep. The tools tag runs migrations, e2e and demo seeding. Both are multi-platform releases.
 - **Memory limit.** Docker applies a ceiling to each container. For example, each API copy can use up to 256 MiB. The six long-running containers total 2,432 MiB of limits. With the host and edge measured at about 460 MiB, that leaves roughly 1.2 GiB on the 4 GiB VM before on-demand tools. RabbitMQ alarms at 512 MiB, below its 768 MiB limit. Measure baseline use and headroom before the proof. An alarm causes the API to drop live pushes without losing the HTTP write.
@@ -52,6 +52,20 @@ API processes crashed. Docker restarted both. To rehearse a crash on a disposabl
 VM, use `sudo kill -9 "$(docker inspect -f '{{.State.Pid}}' snap-prod-api-1)"`.
 A deliberate `docker kill` can leave the container stopped under
 `unless-stopped`. Start it again with Compose if you intentionally stop it.
+
+On the live server, the same crash of the two copies that held both phones'
+sockets gave 13 HTTP 502 responses in about 1.5 seconds. Traefik learns that a
+copy died only from Docker's events, and until then it still sends requests to
+it. The phones reconnected within that gap, their catch-up reads failed, and
+the chat showed an error banner that stayed. Two fixes close the gap:
+
+- **Edge.** The `snap-retry` middleware resends a request to another copy, but
+  only when not one byte of it reached the dead one. A message can't be sent
+  twice and a snap can't be marked viewed twice. A 500 from Snap is not retried.
+- **App.** The five catch-up reads retry quietly at 200, 400 and 600 ms, each
+  plus up to 100 ms of random delay so that many phones don't retry at the same
+  moment (`snap/lib/api.real.ts`, tested in `snap/lib/api.real.test.ts`). The
+  chat also reloads when a push arrives while its error banner shows.
 
 ## Oracle photo storage
 

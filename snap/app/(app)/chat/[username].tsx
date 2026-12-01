@@ -114,6 +114,11 @@ export default function ChatScreen() {
   useRealtime('connected', () => void loadLatest());
 
   useRealtime('message_received', (message) => {
+    // A push proves the server is reachable again. If the last load failed,
+    // load quietly now, so the error banner clears itself instead of staying
+    // until the next reconnect.
+    if (loadError) void loadLatest();
+
     const inThisChat =
       (message.sender_username === username && message.recipient_username === me) ||
       (message.sender_username === me && message.recipient_username === username);

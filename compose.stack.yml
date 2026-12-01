@@ -99,6 +99,11 @@ services:
       - traefik.http.routers.snap.rule=PathPrefix(`/`)
       - traefik.http.routers.snap.entrypoints=web
       - traefik.http.services.snap.loadbalancer.server.port=3000
+      # A copy that just crashed: resend to another one, as in compose.prod.yml.
+      # Only when not one byte reached the dead copy, so nothing runs twice.
+      - traefik.http.middlewares.snap-retry.retry.attempts=3
+      - traefik.http.middlewares.snap-retry.retry.initialinterval=100ms
+      - traefik.http.routers.snap.middlewares=snap-retry
       # The network Traefik reaches the copies on: <project>_default, so the
       # stack also works under another project name (a CI rehearsal).
       - traefik.docker.network=${COMPOSE_PROJECT_NAME:-snap}_default

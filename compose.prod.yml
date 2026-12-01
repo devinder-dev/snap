@@ -99,10 +99,20 @@ services:
     labels:
       traefik.enable: "true"
       traefik.docker.network: edge
-      traefik.http.routers.snap-api.rule: "Host(`${SNAP_HOST:?Set SNAP_HOST}`)"
-      traefik.http.routers.snap-api.entrypoints: websecure
-      traefik.http.routers.snap-api.service: snap-api
+      # During a deploy, old and new copies run side by side. If they define the same
+      # router differently, Traefik deletes it and every request gets a 404. So a router
+      # whose labels change gets the next -vN name; the service labels stay the same.
+      traefik.http.routers.snap-api-v2.rule: "Host(`${SNAP_HOST:?Set SNAP_HOST}`)"
+      traefik.http.routers.snap-api-v2.entrypoints: websecure
+      traefik.http.routers.snap-api-v2.service: snap-api
+      traefik.http.routers.snap-api-v2.middlewares: snap-retry
       traefik.http.services.snap-api.loadbalancer.server.port: "3000"
+      # A crashed copy stays in Traefik's list for about 1.5 s, until Docker's event arrives.
+      # Retry sends a request to another copy only if not one byte of it reached the dead
+      # one, so a POST can't be sent twice and a snap can't be marked viewed twice.
+      # No status codes: a real 500 from our code stays visible.
+      traefik.http.middlewares.snap-retry.retry.attempts: "3"
+      traefik.http.middlewares.snap-retry.retry.initialinterval: "100ms"
 
   worker:
     <<: *runtime

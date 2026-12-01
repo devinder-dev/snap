@@ -67,7 +67,12 @@ services needs its own maintenance.
 Keeping a single Compose project lets old and new copies share Postgres,
 RabbitMQ, and the same Traefik router. A blue/green setup with two projects
 would also support overlap, but would need shared networks and a separate
-traffic switch. Keep overlapping versions' router and service labels compatible.
+traffic switch. Keep overlapping versions' router and service labels compatible:
+if old and new copies define the same router or service differently, Traefik
+deletes it and every request gets a 404 until the old copies are gone. To change
+a router's labels, give it the next name (`snap-api-v2`, then `snap-api-v3`) and
+keep the service labels the same. During the overlap both routers send traffic
+to the one shared service.
 The script scales by three with `--no-recreate`, identifies the three new
 containers by ID, and removes the old IDs after the cutover. On an empty or
 parked stack it starts three copies. After parking, allow Traefik 1–2 seconds
