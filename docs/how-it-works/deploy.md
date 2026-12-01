@@ -20,7 +20,9 @@ worker             old release ────────────────�
 
 A **drain** takes a copy out of rotation while it can still finish requests.
 SIGTERM sets a local flag. `/health/traffic` switches from 200 to 503, while
-`/health` stays 200 and normal HTTP still works. Docker probes every 2 seconds
+`/health` stays 200 and normal HTTP still works. Traefik's own health check
+calls `/health/traffic` every second, so it stops sending new requests to the
+copy within about a second. Docker probes every 2 seconds
 with a 2-second timeout and marks the container unhealthy after two failures.
 Traefik's existing Docker labels identify the same shared service throughout
 the deploy. Its Docker provider watches health events and omits unhealthy
@@ -32,9 +34,13 @@ The previous 8-second shutdown guard still applies to the worker and local
 API. In production the API guard allows 322 seconds, including the 12-second
 withdrawal and up to 310 seconds for close and cleanup. That budget
 accommodates the shared edge's 300-second request read timeout. Docker allows
-330 seconds before it can force-stop the process. Both API probes work
-without Postgres or RabbitMQ. A shared dependency failure is reported by
-`/health/ready`. The deploy adds no automatic HTTP retries.
+330 seconds before it can force-stop the process. A new copy's
+`/health/traffic` answers 503 until the copy has once been fully ready
+(Postgres, RabbitMQ and its relay, at most 10 seconds), so new copies join only
+when they can push live messages. After that, both API probes work without
+Postgres or RabbitMQ. A shared dependency failure is reported by
+`/health/ready`. The deploy itself adds no HTTP retries. The edge's retry only
+resends requests that never reached a copy.
 
 The first transition from the pre-drain `d73541c` release can drop requests
 because its retiring copies close immediately. Both releases need the drain
@@ -67,12 +73,18 @@ services needs its own maintenance.
 Keeping a single Compose project lets old and new copies share Postgres,
 RabbitMQ, and the same Traefik router. A blue/green setup with two projects
 would also support overlap, but would need shared networks and a separate
-traffic switch. Keep overlapping versions' router and service labels compatible:
-if old and new copies define the same router or service differently, Traefik
-deletes it and every request gets a 404 until the old copies are gone. To change
-a router's labels, give it the next name (`snap-api-v2`, then `snap-api-v3`) and
-keep the service labels the same. During the overlap both routers send traffic
-to the one shared service.
+traffic switch. Keep overlapping versions' router, service and middleware labels
+compatible: if old and new copies define the same router, service or middleware
+differently, Traefik deletes it and every request gets a 404 until the old
+copies are gone. To change one, give it the next name, and give the router that
+uses it the next name too. A router-only change keeps the service, so both
+routers send traffic to the one shared service (`snap-api-v2` added the retry
+this way). Adding the health check changed the service and the retry, so
+`snap-api-v3` uses service `snap-api-v2` and middleware `snap-retry-v2`: during
+that overlap the old copies serve under the old names and the new copies under
+the new ones. A local rehearsal on Traefik v3.7.19 showed 20/20 × 200 with all
+three renamed, and 20/20 × 404 when either the service or the middleware kept
+its old name.
 The script scales by three with `--no-recreate`, identifies the three new
 containers by ID, and removes the old IDs after the cutover. On an empty or
 parked stack it starts three copies. After parking, allow Traefik 1–2 seconds

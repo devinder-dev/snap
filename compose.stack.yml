@@ -80,12 +80,14 @@ services:
         condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
-    # "Is this process up" — /health never touches Postgres or RabbitMQ: if
-    # it did, one database blip would mark every copy unhealthy at once, and
-    # Traefik would have nowhere to send traffic. The image has no curl, so
-    # Bun makes the request.
+    # "Should this copy get traffic", as in compose.prod.yml: /health/traffic
+    # waits until the copy has once been fully ready (RabbitMQ included, at
+    # most 10 s) and then never touches Postgres or RabbitMQ again: if it did,
+    # one database blip would mark every copy unhealthy at once, and Traefik
+    # would have nowhere to send traffic. The image has no curl, so Bun makes
+    # the request.
     healthcheck:
-      test: ["CMD", "/usr/local/bin/bun", "-e", "const r = await fetch('http://localhost:3000/health'); process.exit(r.ok ? 0 : 1)"]
+      test: ["CMD", "/usr/local/bin/bun", "-e", "const r = await fetch('http://localhost:3000/health/traffic'); process.exit(r.ok ? 0 : 1)"]
       interval: 5s
       timeout: 3s
       retries: 3
@@ -99,10 +101,16 @@ services:
       - traefik.http.routers.snap.rule=PathPrefix(`/`)
       - traefik.http.routers.snap.entrypoints=web
       - traefik.http.services.snap.loadbalancer.server.port=3000
-      # A copy that just crashed: resend to another one, as in compose.prod.yml.
-      # Only when not one byte reached the dead copy, so nothing runs twice.
-      - traefik.http.middlewares.snap-retry.retry.attempts=3
-      - traefik.http.middlewares.snap-retry.retry.initialinterval=100ms
+      # A copy that just crashed: Traefik's own health check takes it out within
+      # about a second, and the retry resends to another copy, as in
+      # compose.prod.yml. Only when not one byte reached the dead copy, so
+      # nothing runs twice.
+      - traefik.http.services.snap.loadbalancer.healthcheck.path=/health/traffic
+      - traefik.http.services.snap.loadbalancer.healthcheck.interval=1s
+      - traefik.http.services.snap.loadbalancer.healthcheck.timeout=1s
+      - traefik.http.middlewares.snap-retry.retry.attempts=6
+      - traefik.http.middlewares.snap-retry.retry.initialinterval=500ms
+      - traefik.http.middlewares.snap-retry.retry.timeout=5s
       - traefik.http.routers.snap.middlewares=snap-retry
       # The network Traefik reaches the copies on: <project>_default, so the
       # stack also works under another project name (a CI rehearsal).

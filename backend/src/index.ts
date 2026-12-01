@@ -63,6 +63,11 @@ await httpServer.register(healthRoutes, {
     rabbitmq: rabbitmqReady,
     relay: relayReady,
     draining: () => draining,
+    // A new copy takes traffic once Postgres, RabbitMQ and its relay are up, or
+    // after 10 s anyway. 10 s stays inside Docker's 15 s start period, so the
+    // wait alone never marks the container unhealthy.
+    startedAt: Date.now(),
+    maxStartupWaitMs: 10_000,
 });
 await httpServer.register(auth);
 await httpServer.register(routes);

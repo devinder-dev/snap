@@ -85,7 +85,11 @@ Snaps and messages can only be sent to mutual friends (`400 You are not friends 
 
 ## Health and logs
 
-Docker probes `GET /health` to check that the process can answer. Use
+`GET /health` checks that the process can answer. Docker and Traefik probe
+`GET /health/traffic` to decide whether a copy gets requests. It returns 503
+while the copy drains before stopping, and after a start until the copy has
+once been fully ready (at most 10 seconds). After that it never checks Postgres
+or RabbitMQ, so an outage of either can't take every copy out at once. Use
 `GET /health/ready` for deploy checks. It returns 200 when Postgres answers
 and this copy has a RabbitMQ connection and a running relay. Otherwise it
 returns 503 with the status of each check.
