@@ -252,14 +252,19 @@ try {
         check('login with the wrong password is 401', wrong.status === 401, wrong)
 
         // The rate limit: 5 tries a minute per account and IP, counted in each
-        // copy. Straight to one copy the 6th try gets the 429; through Traefik's
-        // three, 16 tries make sure one copy has seen 6 (3 × 5 = 15).
+        // copy. Straight to one copy the 6th try gets the 429. Through Traefik the
+        // tries are spread over the copies, so the first 429 comes at about
+        // 5 × copies + 1: try 16 with 3 copies, about 31 during a deploy, when the
+        // old and new copies run side by side. So: keep trying until the first 429,
+        // up to 51 tries (enough for 10 copies). Never before the 6th: every copy
+        // must allow 5.
+        const MAX_TRIES = 51
         let first429 = 0
-        for (let attempt = 1; attempt <= 16 && first429 === 0; attempt++) {
+        for (let attempt = 1; attempt <= MAX_TRIES && first429 === 0; attempt++) {
             const tryLogin = await api('POST', '/login', { json: { username: `zzt_${run}_guess`, password: 'guess' } })
             if (tryLogin.status === 429) first429 = attempt
         }
-        check(`login is rate-limited: first 429 on try ${first429 || 'none'} (6th per copy)`, first429 >= 6 && first429 <= 16)
+        check(`login is rate-limited: first 429 on try ${first429 || 'none'} (6th at one copy)`, first429 >= 6)
 
         const login = await api('POST', '/login', { json: { username: users.anna, password: PASSWORD } })
         check('login with the right password is 200', login.status === 200 && login.body?.user?.username === users.anna, login)
