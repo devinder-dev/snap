@@ -26,6 +26,15 @@ import { io, type Socket } from 'socket.io-client'
 //   LOAD_STEPS          messages a second per step   (default 10,25,50,100,200,400)
 //   LOAD_STEP_SECONDS   length of each step          (default 60)
 //   LOAD_REPORT         where to write the JSON report (optional)
+//   BUN_CONFIG_MAX_HTTP_REQUESTS  Bun's own cap on open connections; set it (32 works)
+//
+// Why the cap: by default Bun's fetch opens a new HTTPS connection for every request
+// that has to wait, up to 256, and closes them again when idle. Each new one is a TLS
+// handshake at the proxy. On the live server, 223 new connections in 5 s cost Traefik
+// more than a whole core and made the test measure handshakes instead of Snap. Real
+// phones keep one long-lived connection each. With a cap, extra requests wait briefly
+// on this machine instead, and that wait still counts in the delivery time. Before
+// each step, a burst of requests opens the whole pool, so no step starts with handshakes.
 
 type Users = { run: string; pairs: [string, string][] }
 type Tokens = { access: string; refresh: string; at: number }
@@ -49,6 +58,7 @@ const STEP_SECONDS = Number(process.env.LOAD_STEP_SECONDS ?? 60)
 const DELIVERY_TIMEOUT_MS = 5_000   // a push later than this counts as not delivered
 const HTTP_TIMEOUT_MS = 10_000
 const MAX_IN_FLIGHT = 2_000         // the generator's own safety limit
+const POOL = Number(process.env.BUN_CONFIG_MAX_HTTP_REQUESTS ?? 256)
 // "Saturated": the step where the server stops keeping up. "Hard stop": no next step.
 const SATURATED = { p95Ms: 1_000, failedShare: 0.01 }
 const HARD_STOP = { p95Ms: 2_000, failedShare: 0.05 }
@@ -100,6 +110,14 @@ async function baselineRtt(): Promise<number | null> {
         if (res.ok) times.push(performance.now() - t)
     }
     return percentile(times.sort((a, b) => a - b), 0.5)
+}
+
+// Open the whole connection pool before measuring: POOL requests at once. Only with a
+// cap set: without one this burst would itself open up to 256 connections.
+async function warmPool(): Promise<void> {
+    if (!process.env.BUN_CONFIG_MAX_HTTP_REQUESTS) return
+    await Promise.all(Array.from({ length: POOL }, () =>
+        fetch(`${BASE_URL}/health`, { signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) }).then((r) => r.arrayBuffer()).catch(() => {})))
 }
 
 // ── Step 2: Log every user in, a few at a time (each login is a bcrypt check) ──
@@ -273,6 +291,9 @@ process.on('SIGINT', () => { stopRequested = true; console.error('\n⏹  Stoppin
 
 const users = USERS.pairs.flat()
 console.log(`🔧 ${users.length} users in ${USERS.pairs.length} pairs, steps ${STEPS.join(', ')}/s × ${STEP_SECONDS} s, against ${BASE_URL}`)
+console.log(process.env.BUN_CONFIG_MAX_HTTP_REQUESTS
+    ? `🔗 At most ${POOL} HTTP connections, opened before each step`
+    : '⚠️  BUN_CONFIG_MAX_HTTP_REQUESTS is not set: fetch may open up to 256 connections, and the test then measures TLS handshakes instead of Snap')
 const rttMs = await baselineRtt()
 console.log(`📶 Round trip to /health: ${rttMs === null ? 'no answer' : `${Math.round(rttMs)} ms`} (p50 of 20)`)
 await inBatches(users, 5, login)
@@ -288,6 +309,7 @@ const results: StepResult[] = []
 for (const [i, rate] of STEPS.entries()) {
     if (stopRequested) break
     await refreshOldTokens()
+    await warmPool()
     const cpuStart = process.cpuUsage()
     const wallStart = performance.now()
     const skippedAtStart = skipped
@@ -328,6 +350,7 @@ const report = {
     startedAt: new Date(Date.now() - (performance.now() - runStart)).toISOString(),
     users: users.length,
     stepSeconds: STEP_SECONDS,
+    maxHttpConnections: process.env.BUN_CONFIG_MAX_HTTP_REQUESTS ? POOL : null,
     rttMs,
     steps: results,
     sockets: socketSummary,
