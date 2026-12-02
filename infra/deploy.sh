@@ -192,6 +192,16 @@ else
         sleep 2
     done
 
+    # Healthy is not yet in Traefik's list: Traefik applies Docker's changes at most
+    # every 2 s, while its own health check takes a draining copy out within about a
+    # second. Draining the old copies at once can leave Traefik, for a moment, with
+    # only old copies that are all down: one request got "no available server" (503).
+    # An interrupt here still removes the new copies and keeps the old ones serving.
+    if (( ${#old_ids[@]} )); then
+        printf 'Snap deploy: giving Traefik 5 s to add the new API copies\n'
+        sleep 5
+    fi
+
     # Step 5: Old APIs withdraw from Traefik on SIGTERM before closing their listeners.
     # Keep the new copies even if stopping an old copy fails after cutover starts.
     cleanup_needed=

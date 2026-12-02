@@ -30,6 +30,13 @@ containers. The API waits 12 seconds for the probes and proxy refresh to take
 effect before it closes HTTP and its WebSocket transports. Phones reconnect
 through Traefik and refetch anything they missed.
 
+The script waits 5 seconds between the new copies turning healthy and the old
+copies starting to drain. Traefik adds new containers from Docker's events and
+applies those changes at most every 2 seconds, while its health check takes a
+draining copy out within about a second. Without the pause, one deploy had a
+moment when Traefik's list held only the old copies, all marked down, and one
+request got Traefik's own "no available server" (503).
+
 The previous 8-second shutdown guard still applies to the worker and local
 API. In production the API guard allows 322 seconds, including the 12-second
 withdrawal and up to 310 seconds for close and cleanup. That budget
