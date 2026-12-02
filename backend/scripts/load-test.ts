@@ -70,6 +70,13 @@ const sent: Sent[] = []
 const socketEvents: { user: string; event: 'disconnect' | 'connect'; at: number }[] = []
 const timeline: { second: number; connected: number }[] = []
 let inFlight = 0
+// Requests open at once in the current step. More than POOL means some waited on this
+// machine for a connection. One brief spike says little; if requests were waiting for
+// more than 5 % of the step, the generator, not Snap, set the pace.
+let stepMaxInFlight = 0
+let stepTicks = 0
+let stepWaitingTicks = 0
+const GENERATOR_LIMITED_SHARE = 0.05
 let skipped = 0
 let stopRequested = false
 const runStart = performance.now()
@@ -194,6 +201,7 @@ function send(seq: number, step: number, scheduledAt: number): void {
     const item: Sent = { seq, step, second: Math.floor((sentAt - runStart) / 1000), scheduledAt, sentAt, recipient: to }
     sent[seq] = item
     inFlight++
+    if (inFlight > stepMaxInFlight) stepMaxInFlight = inFlight
     post(`/messages/${to}`, { body: `${tag} ${seq}` }, tokens.get(from)!.access)
         .then(async (res) => { await res.arrayBuffer(); item.httpStatus = res.status })
         .catch(() => { item.httpStatus = 0 })
@@ -201,6 +209,9 @@ function send(seq: number, step: number, scheduledAt: number): void {
 }
 
 async function runStep(step: number, rate: number): Promise<void> {
+    stepMaxInFlight = 0
+    stepTicks = 0
+    stepWaitingTicks = 0
     const start = performance.now()
     const end = start + STEP_SECONDS * 1000
     const total = Math.round(rate * STEP_SECONDS)
@@ -216,6 +227,8 @@ async function runStep(step: number, rate: number): Promise<void> {
             if (inFlight >= MAX_IN_FLIGHT) { skipped++; continue }
             send(sent.length, step, scheduledAt)
         }
+        stepTicks++
+        if (inFlight > POOL) stepWaitingTicks++
         if (due < total) await Bun.sleep(5)
     }
     while (!stopRequested && performance.now() < end) await Bun.sleep(5) // keep each step STEP_SECONDS long
@@ -266,6 +279,9 @@ function summarize(step: number, rate: number, cpuStart: NodeJS.CpuUsage, wallSt
         generatorLagMsP95: percentile(lag, 0.95),
         generatorCpuPercent: Math.round(((cpu.user + cpu.system) / 1000 / wallMs) * 100),
         skippedByGenerator: skipped - skippedAtStart,
+        maxInFlight: stepMaxInFlight,
+        waitingShare: Math.round((stepWaitingTicks / Math.max(1, stepTicks)) * 1000) / 1000,
+        generatorLimited: stepWaitingTicks / Math.max(1, stepTicks) > GENERATOR_LIMITED_SHARE,
         socketsConnectedAtEnd: connectedCount(),
         stoppedEarly: stopRequested,
         saturated: (p95 ?? Infinity) > SATURATED.p95Ms || failedShare > SATURATED.failedShare,
@@ -279,7 +295,8 @@ function printRow(r: StepResult): void {
         `${String(r.targetPerSecond).padStart(7)}/s ${String(r.sent).padStart(6)} ${String(r.httpOk).padStart(6)} ` +
         `${String(r.http5xx + r.httpNoAnswer).padStart(5)} ${String(r.delivered).padStart(7)} ${String(r.deliveredPerSecond).padStart(8)} ` +
         `${ms(r.deliveryMs.p50)}${ms(r.deliveryMs.p95)}${ms(r.deliveryMs.p99)}${ms(r.deliveryMs.max)} ` +
-        `${ms(r.generatorLagMsP95)} ${String(r.generatorCpuPercent).padStart(5)}% ${String(r.socketsConnectedAtEnd).padStart(4)}` +
+        `${ms(r.generatorLagMsP95)} ${String(r.generatorCpuPercent).padStart(5)}% ${String(r.socketsConnectedAtEnd).padStart(4)} ${String(r.maxInFlight).padStart(7)} ${String(Math.round(r.waitingShare * 100)).padStart(4)}%` +
+        `${r.generatorLimited ? '  🐢 generator-limited: requests waited for a connection' : ''}` +
         `${r.notDeliveredRecipientOffline ? `  (${r.notDeliveredRecipientOffline} not pushed: recipient offline, saved)` : ''}` +
         `${r.stoppedEarly ? '  ⏹ stopped early' : r.hardStop ? '  ⛔ hard stop' : r.saturated ? '  ⚠️ saturated' : ''}`,
     )
@@ -304,7 +321,7 @@ const sampler = setInterval(() => {
     timeline.push({ second: Math.floor((performance.now() - runStart) / 1000), connected: connectedCount() })
 }, 1000)
 
-console.log('\n   target   sent   201s  5xx+  delivered  per s    p50   p95   p99   max  gen-lag  gen-CPU sockets   (delivery ms)')
+console.log('\n   target   sent   201s  5xx+  delivered  per s    p50   p95   p99   max  gen-lag  gen-CPU sockets in-flight waiting  (delivery ms)')
 const results: StepResult[] = []
 for (const [i, rate] of STEPS.entries()) {
     if (stopRequested) break
