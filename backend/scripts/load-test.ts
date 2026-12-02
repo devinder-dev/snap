@@ -4,8 +4,9 @@ import { io, type Socket } from 'socket.io-client'
 // fast. "Delivered" means the friend's socket received the push, not just that
 // POST /messages answered 201.
 //
-//   load-users.ts create 100 > users.json      (on the server, see that file)
-//   LOAD_BASE_URL=https://<host> LOAD_USERS_FILE=users.json bun scripts/load-test.ts
+//   load-users.ts create 100 < password > users.json   (on the server, see that file)
+//   LOAD_BASE_URL=https://<host> LOAD_USERS_FILE=users.json LOAD_PASSWORD_FILE=password \
+//     bun scripts/load-test.ts
 //
 // Every user opens one socket, like an open app. Then messages go out at a
 // fixed rate in steps (10, 25, 50, … a second), whether or not the server keeps
@@ -20,12 +21,13 @@ import { io, type Socket } from 'socket.io-client'
 //
 // Settings (environment):
 //   LOAD_BASE_URL       required, e.g. https://snap.example.com
-//   LOAD_USERS_FILE     required, the JSON from load-users.ts create
+//   LOAD_USERS_FILE     required, the JSON from load-users.ts create (run + pairs)
+//   LOAD_PASSWORD_FILE  required, the run's throwaway password (the file piped into create)
 //   LOAD_STEPS          messages a second per step   (default 10,25,50,100,200,400)
 //   LOAD_STEP_SECONDS   length of each step          (default 60)
 //   LOAD_REPORT         where to write the JSON report (optional)
 
-type Users = { run: string; password: string; pairs: [string, string][] }
+type Users = { run: string; pairs: [string, string][] }
 type Tokens = { access: string; refresh: string; at: number }
 type Sent = {
     seq: number
@@ -41,6 +43,7 @@ type Sent = {
 
 const BASE_URL = required('LOAD_BASE_URL').replace(/\/$/, '')
 const USERS: Users = JSON.parse(await Bun.file(required('LOAD_USERS_FILE')).text())
+const PASSWORD = (await Bun.file(required('LOAD_PASSWORD_FILE')).text()).replace(/\r?\n$/, '')
 const STEPS = (process.env.LOAD_STEPS ?? '10,25,50,100,200,400').split(',').map(Number)
 const STEP_SECONDS = Number(process.env.LOAD_STEP_SECONDS ?? 60)
 const DELIVERY_TIMEOUT_MS = 5_000   // a push later than this counts as not delivered
@@ -102,7 +105,7 @@ async function baselineRtt(): Promise<number | null> {
 // ── Step 2: Log every user in, a few at a time (each login is a bcrypt check) ──
 
 async function login(username: string): Promise<void> {
-    const res = await post('/login', { username, password: USERS.password })
+    const res = await post('/login', { username, password: PASSWORD })
     const body = (await res.json()) as { tokens?: { access_token: string; refresh_token: string } }
     if (res.status !== 200 || !body.tokens) throw new Error(`login failed for ${username}: HTTP ${res.status}`)
     tokens.set(username, { access: body.tokens.access_token, refresh: body.tokens.refresh_token, at: Date.now() })

@@ -5,7 +5,8 @@ import { hashPassword } from '../src/utils/password'
 // Test users for the load test (scripts/load-test.ts), made and removed here,
 // straight in the database:
 //
-//   bun scripts/load-users.ts create 100   → 100 users in 50 mutual-friend pairs
+//   bun scripts/load-users.ts create 100 < password-file
+//                                          → 100 users in 50 mutual-friend pairs
 //   bun scripts/load-users.ts remove       → every load-test user, with their
 //                                             messages and friendships
 //
@@ -15,9 +16,10 @@ import { hashPassword } from '../src/utils/password'
 //
 //   docker compose … run --rm --no-deps -T e2e bun scripts/load-users.ts create 100
 //
-// `create` prints one line of JSON on stdout (the pairs and the run's throwaway
-// password, for the load test to log in with), and its human messages on stderr,
-// so the JSON can go straight into a file without the password ever being shown.
+// The run's throwaway password comes in on stdin and never goes out: whoever runs
+// the load test makes it, keeps it in a private file and pipes it in. Not an
+// environment variable, which `docker inspect` would show. `create` prints one
+// line of JSON on stdout (the run and the pairs) and its messages on stderr.
 
 const PREFIX = 'zzt_load_'
 // LIKE treats _ as "any character": escape it so only real zzt_load_ names match.
@@ -35,10 +37,15 @@ async function create(count: number): Promise<void> {
         throw new UsageError(`${existing} load-test users already exist. Run "remove" first.`)
     }
 
-    // Step 2: One throwaway password for the whole run, hashed once (bcrypt takes
-    // about 0.25 s per hash; 100 separate hashes would take about 25 s).
+    // Step 2: One throwaway password for the whole run, from stdin, hashed once
+    // (bcrypt takes about 0.25 s per hash; 100 separate hashes would take about 25 s).
+    // The same length rule as the demo password; bcrypt ignores bytes after 72.
+    if (process.stdin.isTTY) throw new UsageError('Pipe the password in: create <count> < password-file')
+    const password = (await Bun.stdin.text()).replace(/\r?\n$/, '')
+    if (password.trim().length < 12 || Buffer.byteLength(password) > 72) {
+        throw new UsageError('Pipe in a password of at least 12 characters and at most 72 bytes: create <count> < password-file')
+    }
     const run = randomBytes(3).toString('hex')
-    const password = randomBytes(18).toString('base64url')
     const passwordHash = await hashPassword(password)
     const usernames = Array.from({ length: count }, (_, i) => `${PREFIX}${run}_${String(i).padStart(3, '0')}`)
 
@@ -62,7 +69,7 @@ async function create(count: number): Promise<void> {
 
     const pairs = []
     for (let i = 0; i < count; i += 2) pairs.push([usernames[i], usernames[i + 1]])
-    console.log(JSON.stringify({ run, password, pairs }))
+    console.log(JSON.stringify({ run, pairs }))
     console.error(`✅ ${count} load-test users ready in ${pairs.length} mutual-friend pairs (run ${run})`)
 }
 
