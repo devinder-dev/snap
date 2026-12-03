@@ -4,7 +4,7 @@
 // while RabbitMQ was down, dropped when snap.expiry.wait was deleted, or
 // dead-lettered because S3 was failing. The S3 object goes first, then the row.
 //
-// On the laptop you run it by hand; on a server, cron runs it hourly.
+// On the laptop you run it by hand; on a server, a systemd timer runs it hourly.
 // It used to run every 5 minutes inside the API — with three API copies that
 // would be three sweeps doing the same work. One run at a time is enough.
 
@@ -16,7 +16,7 @@ try {
     // Step 1: Sweep.
     const { deleted, failed } = await services.deleteExpiredSnaps()
 
-    // Step 2: Any failure exits non-zero, so cron (and you) can see it. The
+    // Step 2: Any failure exits non-zero, so the timer (and you) can see it. The
     // rows that failed keep their keys, and the next run tries them again.
     if (failed > 0) {
         log.error({ deleted, failed }, '❌ Sweep finished with failures; rows retained for the next run')

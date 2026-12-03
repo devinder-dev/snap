@@ -144,7 +144,7 @@ retry rather than orphaning the photo:
   re-checks `expires_at` in Postgres and deletes that one snap.
 - **The sweep** (`bun run sweep`, `scripts/sweep.ts`): one pass over everything past
   `expires_at`, then exit. The safety net for timers that never ran (RabbitMQ was
-  down) or failed; on the server cron runs it hourly.
+  down) or failed; on the server a systemd timer runs it hourly.
 
 ```bash
 bun run worker              # a third terminal, next to dev

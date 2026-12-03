@@ -292,7 +292,7 @@ const EXPIRY_BATCH_SIZE = 100
 // row delete re-checks expires_at, so a race just deletes nothing twice.
 //
 // Returns how many were deleted and how many failed, so the sweep can tell
-// cron the truth: a run with failures is not a success.
+// its timer the truth: a run with failures is not a success.
 export type SweepResult = { deleted: number; failed: number }
 
 export async function deleteExpiredSnaps(): Promise<SweepResult> {

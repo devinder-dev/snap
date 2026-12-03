@@ -12,11 +12,12 @@ Traefik** — the backend runs as three copies behind one address.
 > **Status:** the backend runs as three copies behind Traefik. Live pushes cross between them
 > through RabbitMQ, and a worker deletes each snap when its 24-hour timer runs out, with retries,
 > a dead-letter queue and an hourly safety-net sweep. GitHub Actions starts that whole stack and
-> runs the end-to-end test on every push, then publishes the images to ghcr.io and deploys them
-> without downtime. On a live cloud server, a load test, crash tests and a restore drill measured
-> it (see [How much it can take](#how-much-it-can-take)). Between showings the server is parked,
-> so it costs nothing (see [Running for real](#running-for-real)). The app works end to end; its
-> look gets more work later.
+> runs the end-to-end test on every push, then publishes the images to ghcr.io and, while the
+> server is live, deploys them without downtime. On a live cloud server, a load test, crash tests
+> and a restore drill measured it (see [How much it can take](#how-much-it-can-take)).
+> **Right now the server is parked** (since 3 December 2026): the demo is offline, CI still tests
+> and publishes every push, and the last database backup waits in the bucket (see
+> [Running for real](#running-for-real)). The app works end to end; its look gets more work later.
 
 ## How it works
 
@@ -126,7 +127,7 @@ sequenceDiagram
     end
 ```
 
-An hourly sweep (`bun run sweep`, run by cron on the server) deletes anything the timer missed,
+An hourly sweep (`bun run sweep`, run by a systemd timer on the server) deletes anything the timer missed,
 so a lost or dead-lettered job never leaves a photo behind.
 
 ## Running for real
@@ -153,15 +154,16 @@ flowchart LR
   through its S3 API. Both clouds are Terraform in the shared
   [`server`](https://github.com/devinder-dev/server) repository, which also runs the Traefik
   edge with Let's Encrypt certificates.
-- **Deploys.** Every push to `main` that passes CI is deployed: the new copies start, turn
-  healthy, and the old ones drain. A probe sending requests through two live deploys got
-  HTTP 200 for 1,727 of 1,727 and 1,631 of 1,631. [Deploy](docs/how-it-works/deploy.md)
+- **Deploys.** While the server is live, every push to `main` that passes CI is deployed: the
+  new copies start, turn healthy, and the old ones drain. A probe sending requests through two
+  live deploys got HTTP 200 for 1,727 of 1,727 and 1,631 of 1,631. While it is parked, CI tests
+  and publishes each push and skips the deploy. [Deploy](docs/how-it-works/deploy.md)
 - **Backups.** A nightly dump goes to a versioned bucket. The restore drill loaded a backup
   into a throwaway database and fetched its photo: 1/1 HTTP 200.
   [Backups](docs/how-it-works/backups.md)
-- **Cost.** About $1 a day while it runs. Between showings it is parked: a final backup, then
-  `terraform destroy`, and nothing is billed. Bringing it back is `terraform apply` and a
-  restore. [Runbook](docs/deployment.md)
+- **Cost.** About $1 a day while it runs. Between showings it is parked: writes stop, a final
+  backup passes a restore test, then `terraform destroy`, and nothing is billed. Bringing it
+  back is `terraform apply`, the setup steps and a restore. [Runbook](docs/deployment.md)
 
 ## How much it can take
 
