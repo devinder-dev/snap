@@ -50,7 +50,7 @@ await httpServer.register(rateLimit, {
 await httpServer.register(fastifyMultipart, {
     attachFieldsToBody: true,
     limits: {
-        // UPPGIFT.md: max 10 MB per snap.
+        // The API spec: max 10 MB per snap.
         fileSize: 10_000_000,
         files: 1,
     },

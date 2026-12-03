@@ -137,7 +137,7 @@ export async function getFriends(req: FastifyRequest, res: FastifyReply) {
 }
 
 // People who added you and are waiting. Separate from GET /friends on purpose —
-// UPPGIFT.md keeps pending incoming requests out of that response.
+// the API spec keeps pending incoming requests out of that response.
 export async function getFriendRequests(req: FastifyRequest, res: FastifyReply) {
     const requests = await services.getFriendRequests(req.user.username)
 

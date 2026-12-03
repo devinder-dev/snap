@@ -47,7 +47,6 @@ async function websocket(httpServer: FastifyInstance) {
         next();
     });
 
-    // När en användare har anslutit.
     websocketServer.on("connection", (socket) => {
         // The personal room is how services address this person by name without
         // tracking socket ids. Several devices join the same room; socket.io

@@ -1,7 +1,6 @@
 import { sql } from 'bun'
 import type { AddFriendResult, ConversationEntry, CreateSnapInput, ExpiredSnap, FriendListEntry, InboxEntry, IncomingFriendRequest, MessageWithUsers, PublicUser, SnapRow, SnapWithSender, UserRow } from './types'
 
-// Check if user exists
 export async function userExists(username: string): Promise<boolean> {
     const rows = await sql`
         SELECT 1 FROM users WHERE username = ${username}
@@ -9,7 +8,6 @@ export async function userExists(username: string): Promise<boolean> {
     return rows.length > 0
 }
 
-// Insert user
 export async function insertUser(username: string, passwordHash: string): Promise<UserRow> {
     const [user] = await sql`
         INSERT INTO users (username, password_hash)
@@ -19,7 +17,6 @@ export async function insertUser(username: string, passwordHash: string): Promis
     return user as UserRow
 }
 
-// Fetch user by id
 export async function getUserById(id: string): Promise<UserRow | null> {
     const [user] = await sql`
         SELECT * FROM users WHERE id = ${id}
@@ -27,7 +24,6 @@ export async function getUserById(id: string): Promise<UserRow | null> {
     return (user as UserRow | undefined) ?? null
 }
 
-// Fetch user by username
 export async function getUserByUsername(username: string): Promise<UserRow | null> {
     const [user] = await sql`
         SELECT * FROM users WHERE username = ${username}
@@ -296,7 +292,7 @@ export async function setScreenshot(
 }
 
 // People who added this user and haven't been added back — the pending incoming
-// requests. UPPGIFT.md keeps these out of getFriends on purpose, so this is the
+// requests. The API spec keeps these out of getFriends on purpose, so this is the
 // mirror image of it: join on f.friend_id instead of f.user_id, and the same
 // LEFT JOIN against the reverse edge, kept only where that edge is missing.
 //

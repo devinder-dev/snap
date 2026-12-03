@@ -8,30 +8,26 @@ import { hashPassword, verifyPassword } from './utils/password';
 import * as s3 from './utils/s3'
 import * as websocket from './websocket/controllers'
 
-// Idempotent
 export async function register(authRequest: AuthRequest): Promise<ApiUser> {
-    // Om användaren finns
+    // Step 1: Refuse a taken username.
     const exists = await repository.userExists(authRequest.username)
 
     if (exists) throw new AlreadyExists("User already exists");
 
-    // Hasha lösenord
+    // Step 2: Store only a hash of the password.
     const passwordHash = await hashPassword(authRequest.password)
 
-    // Skapa användaren
+    // Step 3: Save the user. The HTTP controller issues the tokens.
     const user = await repository.insertUser(authRequest.username, passwordHash)
-
-    // Utfärda tokens
 
     return {
         username: user.username,
         created_at: user.created_at.toISOString()
     }
-    // Hasha lösenordet
 }
 
 export async function login(authRequest: AuthRequest): Promise<ApiUser> {
-    // Kontrollera användarnamn och lösenord
+    // The username first, then the password.
     const user = await repository.getUserByUsername(authRequest.username)
 
     if (!user) throw new NotFound("User not found");
@@ -76,7 +72,7 @@ export async function addFriend(
 }
 
 // Everyone who has added this user without being added back. Deliberately a
-// separate call from getFriends — UPPGIFT.md keeps these out of GET /friends.
+// separate call from getFriends: the API spec keeps these out of GET /friends.
 export async function getFriendRequests(username: string): Promise<ApiFriendRequest[]> {
     const requests = await repository.getIncomingFriendRequests(username)
 
@@ -129,19 +125,18 @@ export type SendSnapInput = {
         | { type: 'photo'; body?: string | null; image: Buffer; mimetype: string }
     )
 
-// Anropas av HTTP-controllern. Websocketen skickar bara notiser, den skriver inte.
+// Called by the HTTP controller. The WebSocket only sends notices; it never writes.
 export async function sendSnap(input: SendSnapInput): Promise<SendSnapResponse> {
     const { senderUsername, recipients } = input
 
     if (recipients.length === 0) throw new BadRequest('A snap needs at least one recipient')
 
-    // Du kan bara snappa dina vänner — annars kan vem som helst snappa vem som helst.
+    // Friends only: otherwise anyone could snap anyone.
     for (const recipient of new Set(recipients)) {
         const friends = await repository.areFriends(senderUsername, recipient)
         if (!friends) throw new BadRequest(`You are not friends with ${recipient}`)
     }
 
-    // Först spara i databasen
     // Same value as the timer queue's TTL (queue/topology.ts), so they can't drift.
     const expiresAt = new Date(Date.now() + config.snapTtlMs)
 
@@ -151,12 +146,12 @@ export async function sendSnap(input: SendSnapInput): Promise<SendSnapResponse> 
         expiresAt,
     }
 
-    // Spara initiala snapen i db (utan filen)
+    // Save the row first, without the photo.
     const createdSnap = input.type === 'text'
         ? await repository.createSnap({ ...base, type: 'text', body: input.body })
         : await repository.createSnap({ ...base, type: 'photo', body: input.body ?? null })
 
-    // Ladda upp filen på S3 och uppdatera snapen i db.
+    // Then upload the photo and attach its key to the row.
     if (input.type === 'photo') {
         // Random, never the snap id: the key travels inside every presigned URL,
         // and a sequential id there would leak how many snaps exist.

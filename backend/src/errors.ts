@@ -3,7 +3,7 @@ export abstract class BaseError extends Error {
   full_error: unknown;
 
   constructor(message: string, full_error: unknown = {}) {
-    super(message); // Anropar vår parents (Error) konstruktor, och skickar in message
+    super(message);
 
     this.full_error = full_error;
   }
@@ -74,7 +74,6 @@ export class NotFound extends BaseError {
   }
 }
 
-// Superclass och Subclass
-
+// Usage:
 // throw new BadRequest("Password is required")
 // throw new NotFound("Account was not found for the given email")

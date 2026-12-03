@@ -35,6 +35,16 @@ Postgres → pg_dump → private temporary archive → backups bucket
   2 means the database restored but there were no living photo snaps to check.
   For a full drill, send one photo snap, take a backup, and run the drill
   before that snap expires.
+- **The full drill** ran on the live Azure VM on 3 December 2026. A test user
+  sent one photo snap through the API, and a backup followed. The restore test
+  on that backup reported `Restored photo GETs: 1/1 HTTP 200` and exited 0.
+  The same test on the previous night's backup, which held no snaps, exited
+  2, so the photo check really came from the new snap. To clean up, the snap's
+  expiry was moved into the past and the sweep deleted it: the photo then
+  returned 404, and the row was gone. The test users were removed, and another
+  backup became the current version. The drill's version stays as a previous
+  version until the lifecycle rule removes it. Each restore took about two
+  seconds, and the whole drill under two minutes.
 - **How much data can be lost.** If a disk fails just before the nightly backup,
   up to 24 hours of database writes can be lost. A failed nightly backup can
   make that window longer. **How long a restore takes.** The scripts report

@@ -41,7 +41,7 @@ export type SendSnapBody = {
     text?: MultipartValue<string>
 }
 
-// What POST /snaps answers with. UPPGIFT.md fixes the status at 201 but not the
+// What POST /snaps answers with. The API spec fixes the status at 201 but not the
 // body, so this is the smallest thing a client needs to follow up on the snap.
 export type SendSnapResponse = {
     snap_id: string

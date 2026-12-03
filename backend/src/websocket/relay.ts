@@ -17,7 +17,7 @@ import { log } from '../utils/logger'
 //                                      └──▶ realtime.<api 2> ──▶ relay ──▶ phones on api 2
 //
 // One queue PER COPY is the point. Several readers on ONE queue would split the
-// events between them (that's how the worker shares jobs in Step 4), and Ben's
+// events between them (that's how workers share snap.expire.queue), and Ben's
 // copy might never see the message meant for him.
 
 // Specific patterns, never '#': '#' would match a typo'd routing key too, and
@@ -52,7 +52,7 @@ export async function startRelay(model: ChannelModel): Promise<void> {
     channel.once('close', stopRelay)
 
     // Step 2: This copy's queue. Exclusive: it belongs to this connection, and
-    // RabbitMQ deletes it the moment the connection closes, so a crashed pod
+    // RabbitMQ deletes it the moment the connection closes, so a crashed copy
     // leaves nothing behind. The random part is new on every connect: it never
     // collides with the old queue, and two copies on one laptop (same hostname)
     // still get different names.

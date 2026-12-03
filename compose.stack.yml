@@ -55,7 +55,8 @@ services:
     volumes:
       - ./infra/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
       # Read-only, but still powerful: whoever reads the Docker socket can
-      # see every container. Fine on the laptop; revisited at Step 11.
+      # see every container. Fine on the laptop; the server's edge reads it
+      # through a read-only proxy instead.
       - /var/run/docker.sock:/var/run/docker.sock:ro
     security_opt:
       - no-new-privileges:true
