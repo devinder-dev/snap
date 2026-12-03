@@ -12,14 +12,16 @@ Traefik** — the backend runs as three copies behind one address.
 > **Status:** the backend runs as three copies behind Traefik. Live pushes cross between them
 > through RabbitMQ, and a worker deletes each snap when its 24-hour timer runs out, with retries,
 > a dead-letter queue and an hourly safety-net sweep. GitHub Actions starts that whole stack and
-> runs the end-to-end test on every push, then publishes the images to ghcr.io. Public-internet
-> hardening is done. The production deployment to a shared server is in progress.
+> runs the end-to-end test on every push, then publishes the images to ghcr.io and deploys them
+> without downtime. It runs live on a small cloud server, where a load test and crash tests
+> measured how much it takes (see [How much it can take](#how-much-it-can-take)).
 
 ## How it works
 
 - [Production stack and the shared edge](docs/how-it-works/production-stack.md)
 - [Deploy and roll back while Snap is serving](docs/how-it-works/deploy.md)
 - [Backups and restore](docs/how-it-works/backups.md)
+- [Load test: how much Snap can take](docs/how-it-works/load-test.md)
 - [Deployment and parking runbook](docs/deployment.md)
 
 ## What it does
@@ -122,6 +124,23 @@ sequenceDiagram
 
 An hourly sweep (`bun run sweep`, run by cron on the server) deletes anything the timer missed,
 so a lost or dead-lettered job never leaves a photo behind.
+
+## How much it can take
+
+Measured on the live server (2 vCPUs, 4 GB), with 100 test users sending chat messages from a
+laptop at a fixed rate. Delivery time runs from the send until the friend's socket receives
+the push.
+
+| | 3 copies | 1 copy |
+|---|---|---|
+| Delivery at 400 messages a second, p50 / p95 | 30 / 116 ms | 19 / 114 ms |
+| Most messages a second the server handled | about 615 | about 790 |
+| One copy killed at 300 messages a second | 13 of 27,000 sends failed; every socket back within 4.2 s | (no other copy to take over) |
+
+On two cores, one copy is faster than three: every copy receives every message, so the work per
+message grows with the number of copies, while the cores stay the same. The three copies are
+there so a crash or a deploy doesn't take Snap down. Method, all the numbers, and the mistakes
+the first runs made: [load test](docs/how-it-works/load-test.md).
 
 ## Repository
 

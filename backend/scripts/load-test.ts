@@ -26,6 +26,15 @@ import { io, type Socket } from 'socket.io-client'
 //   LOAD_STEPS          messages a second per step   (default 10,25,50,100,200,400)
 //   LOAD_STEP_SECONDS   length of each step          (default 60)
 //   LOAD_REPORT         where to write the JSON report (optional)
+//   BUN_CONFIG_MAX_HTTP_REQUESTS  Bun's own cap on open connections; set it (32 works)
+//
+// Why the cap: by default Bun's fetch opens a new HTTPS connection for every request
+// that has to wait, up to 256, and closes them again when idle. Each new one is a TLS
+// handshake at the proxy. On the live server, 223 new connections in 5 s cost Traefik
+// more than a whole core and made the test measure handshakes instead of Snap. Real
+// phones keep one long-lived connection each. With a cap, extra requests wait briefly
+// on this machine instead, and that wait still counts in the delivery time. Before
+// each step, a burst of requests opens the whole pool, so no step starts with handshakes.
 
 type Users = { run: string; pairs: [string, string][] }
 type Tokens = { access: string; refresh: string; at: number }
@@ -49,6 +58,7 @@ const STEP_SECONDS = Number(process.env.LOAD_STEP_SECONDS ?? 60)
 const DELIVERY_TIMEOUT_MS = 5_000   // a push later than this counts as not delivered
 const HTTP_TIMEOUT_MS = 10_000
 const MAX_IN_FLIGHT = 2_000         // the generator's own safety limit
+const POOL = Number(process.env.BUN_CONFIG_MAX_HTTP_REQUESTS ?? 256)
 // "Saturated": the step where the server stops keeping up. "Hard stop": no next step.
 const SATURATED = { p95Ms: 1_000, failedShare: 0.01 }
 const HARD_STOP = { p95Ms: 2_000, failedShare: 0.05 }
@@ -60,6 +70,13 @@ const sent: Sent[] = []
 const socketEvents: { user: string; event: 'disconnect' | 'connect'; at: number }[] = []
 const timeline: { second: number; connected: number }[] = []
 let inFlight = 0
+// Requests open at once in the current step. More than POOL means some waited on this
+// machine for a connection. One brief spike says little; if requests were waiting for
+// more than 5 % of the step, the generator, not Snap, set the pace.
+let stepMaxInFlight = 0
+let stepTicks = 0
+let stepWaitingTicks = 0
+const GENERATOR_LIMITED_SHARE = 0.05
 let skipped = 0
 let stopRequested = false
 const runStart = performance.now()
@@ -100,6 +117,14 @@ async function baselineRtt(): Promise<number | null> {
         if (res.ok) times.push(performance.now() - t)
     }
     return percentile(times.sort((a, b) => a - b), 0.5)
+}
+
+// Open the whole connection pool before measuring: POOL requests at once. Only with a
+// cap set: without one this burst would itself open up to 256 connections.
+async function warmPool(): Promise<void> {
+    if (!process.env.BUN_CONFIG_MAX_HTTP_REQUESTS) return
+    await Promise.all(Array.from({ length: POOL }, () =>
+        fetch(`${BASE_URL}/health`, { signal: AbortSignal.timeout(HTTP_TIMEOUT_MS) }).then((r) => r.arrayBuffer()).catch(() => {})))
 }
 
 // ── Step 2: Log every user in, a few at a time (each login is a bcrypt check) ──
@@ -176,6 +201,7 @@ function send(seq: number, step: number, scheduledAt: number): void {
     const item: Sent = { seq, step, second: Math.floor((sentAt - runStart) / 1000), scheduledAt, sentAt, recipient: to }
     sent[seq] = item
     inFlight++
+    if (inFlight > stepMaxInFlight) stepMaxInFlight = inFlight
     post(`/messages/${to}`, { body: `${tag} ${seq}` }, tokens.get(from)!.access)
         .then(async (res) => { await res.arrayBuffer(); item.httpStatus = res.status })
         .catch(() => { item.httpStatus = 0 })
@@ -183,6 +209,9 @@ function send(seq: number, step: number, scheduledAt: number): void {
 }
 
 async function runStep(step: number, rate: number): Promise<void> {
+    stepMaxInFlight = 0
+    stepTicks = 0
+    stepWaitingTicks = 0
     const start = performance.now()
     const end = start + STEP_SECONDS * 1000
     const total = Math.round(rate * STEP_SECONDS)
@@ -198,6 +227,8 @@ async function runStep(step: number, rate: number): Promise<void> {
             if (inFlight >= MAX_IN_FLIGHT) { skipped++; continue }
             send(sent.length, step, scheduledAt)
         }
+        stepTicks++
+        if (inFlight > POOL) stepWaitingTicks++
         if (due < total) await Bun.sleep(5)
     }
     while (!stopRequested && performance.now() < end) await Bun.sleep(5) // keep each step STEP_SECONDS long
@@ -248,6 +279,9 @@ function summarize(step: number, rate: number, cpuStart: NodeJS.CpuUsage, wallSt
         generatorLagMsP95: percentile(lag, 0.95),
         generatorCpuPercent: Math.round(((cpu.user + cpu.system) / 1000 / wallMs) * 100),
         skippedByGenerator: skipped - skippedAtStart,
+        maxInFlight: stepMaxInFlight,
+        waitingShare: Math.round((stepWaitingTicks / Math.max(1, stepTicks)) * 1000) / 1000,
+        generatorLimited: stepWaitingTicks / Math.max(1, stepTicks) > GENERATOR_LIMITED_SHARE,
         socketsConnectedAtEnd: connectedCount(),
         stoppedEarly: stopRequested,
         saturated: (p95 ?? Infinity) > SATURATED.p95Ms || failedShare > SATURATED.failedShare,
@@ -261,7 +295,8 @@ function printRow(r: StepResult): void {
         `${String(r.targetPerSecond).padStart(7)}/s ${String(r.sent).padStart(6)} ${String(r.httpOk).padStart(6)} ` +
         `${String(r.http5xx + r.httpNoAnswer).padStart(5)} ${String(r.delivered).padStart(7)} ${String(r.deliveredPerSecond).padStart(8)} ` +
         `${ms(r.deliveryMs.p50)}${ms(r.deliveryMs.p95)}${ms(r.deliveryMs.p99)}${ms(r.deliveryMs.max)} ` +
-        `${ms(r.generatorLagMsP95)} ${String(r.generatorCpuPercent).padStart(5)}% ${String(r.socketsConnectedAtEnd).padStart(4)}` +
+        `${ms(r.generatorLagMsP95)} ${String(r.generatorCpuPercent).padStart(5)}% ${String(r.socketsConnectedAtEnd).padStart(4)} ${String(r.maxInFlight).padStart(7)} ${String(Math.round(r.waitingShare * 100)).padStart(4)}%` +
+        `${r.generatorLimited ? '  🐢 generator-limited: requests waited for a connection' : ''}` +
         `${r.notDeliveredRecipientOffline ? `  (${r.notDeliveredRecipientOffline} not pushed: recipient offline, saved)` : ''}` +
         `${r.stoppedEarly ? '  ⏹ stopped early' : r.hardStop ? '  ⛔ hard stop' : r.saturated ? '  ⚠️ saturated' : ''}`,
     )
@@ -273,6 +308,9 @@ process.on('SIGINT', () => { stopRequested = true; console.error('\n⏹  Stoppin
 
 const users = USERS.pairs.flat()
 console.log(`🔧 ${users.length} users in ${USERS.pairs.length} pairs, steps ${STEPS.join(', ')}/s × ${STEP_SECONDS} s, against ${BASE_URL}`)
+console.log(process.env.BUN_CONFIG_MAX_HTTP_REQUESTS
+    ? `🔗 At most ${POOL} HTTP connections, opened before each step`
+    : '⚠️  BUN_CONFIG_MAX_HTTP_REQUESTS is not set: fetch may open up to 256 connections, and the test then measures TLS handshakes instead of Snap')
 const rttMs = await baselineRtt()
 console.log(`📶 Round trip to /health: ${rttMs === null ? 'no answer' : `${Math.round(rttMs)} ms`} (p50 of 20)`)
 await inBatches(users, 5, login)
@@ -283,11 +321,12 @@ const sampler = setInterval(() => {
     timeline.push({ second: Math.floor((performance.now() - runStart) / 1000), connected: connectedCount() })
 }, 1000)
 
-console.log('\n   target   sent   201s  5xx+  delivered  per s    p50   p95   p99   max  gen-lag  gen-CPU sockets   (delivery ms)')
+console.log('\n   target   sent   201s  5xx+  delivered  per s    p50   p95   p99   max  gen-lag  gen-CPU sockets in-flight waiting  (delivery ms)')
 const results: StepResult[] = []
 for (const [i, rate] of STEPS.entries()) {
     if (stopRequested) break
     await refreshOldTokens()
+    await warmPool()
     const cpuStart = process.cpuUsage()
     const wallStart = performance.now()
     const skippedAtStart = skipped
@@ -328,6 +367,7 @@ const report = {
     startedAt: new Date(Date.now() - (performance.now() - runStart)).toISOString(),
     users: users.length,
     stepSeconds: STEP_SECONDS,
+    maxHttpConnections: process.env.BUN_CONFIG_MAX_HTTP_REQUESTS ? POOL : null,
     rttMs,
     steps: results,
     sockets: socketSummary,
