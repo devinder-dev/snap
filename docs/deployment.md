@@ -2,20 +2,20 @@
 
 ## Provision the shared VM
 
-Use an OCI Always Free tenancy in its home region. Keep the shared resource
-totals within 2 A1 OCPUs, 12 GB RAM, 200 GB of block storage and 20 GB of
-Object Storage. In the [shared server repository](https://github.com/devinder-dev/server),
-use the private Terraform variables file and add the `apps` VM to `vms` with
-1 OCPU, 4 GB and a 50 GB boot disk. Add the operator's public SSH key and a
-real `backups_app_email`. Keep credential material out of the variables file
-and Terraform state.
+The VM runs on Azure for Students credit, because Oracle's free Arm VMs had no
+capacity in the home region. Create it with the `azure/` module in the
+[shared server repository](https://github.com/devinder-dev/server), as its
+[Azure page](https://github.com/devinder-dev/server/blob/main/docs/how-it-works/azure.md)
+describes. Oracle's `terraform/` module keeps the photos and backups buckets and
+their app users. Keep credential material out of the variables files and
+Terraform state.
 
-Run this from the server checkout. Review the plan before applying.
+Run this from the server checkout. Review each plan before applying.
 
 ```sh
-terraform -chdir=terraform plan
-terraform -chdir=terraform apply
-terraform -chdir=terraform output public_ips
+terraform -chdir=azure plan                 # 8 to add
+terraform -chdir=azure apply
+terraform -chdir=azure output -json public_ips
 terraform -chdir=terraform output -raw s3_endpoint
 terraform -chdir=terraform output bucket_names
 terraform -chdir=terraform output -raw photos_app_user
@@ -23,7 +23,8 @@ terraform -chdir=terraform output -raw backups_app_user
 ```
 
 Create a DuckDNS name, and enter its name and token into the VM's root-only
-`/etc/duckdns.env` following the server README. Start `duckdns.service`
+`/etc/duckdns.env` following "The first boot" in the server repository's
+[server page](https://github.com/devinder-dev/server/blob/main/docs/how-it-works/server.md). Start `duckdns.service`
 and check that DNS resolves to the VM. Copy the server checkout's `edge/`
 directory to the VM. Create the external Docker network and configure the
 edge's private `.env` from its example. Test ACME staging first, then use
@@ -93,7 +94,9 @@ Set GitHub's `DEPLOY_HOST` to the verified SSH endpoint and set
 Enable **Email** and **Only notify for failed workflows** in the GitHub Actions
 notification settings of the account responsible for the scheduled workflow.
 GitHub sends scheduled-run notifications to the workflow's scheduling actor.
-The check runs twice hourly and requires HTTP 200. It uses the public repo's
+The check is scheduled twice an hour and requires HTTP 200. GitHub delays
+scheduled runs and can drop them: from 30 November to 3 December 2026 it ran
+only three times, so treat it as a rough signal rather than a monitor. It uses the public repo's
 GitHub runner, so no external monitoring subscription is needed. Weekly CI
 rebuilds and scans on Monday at 04:23 UTC. Both publishing and deployment
 are push-only. GitHub can disable schedules in public repos after 60 days
@@ -101,45 +104,79 @@ without activity. [GitHub Actions notifications](https://docs.github.com/en/acti
 
 ## Park
 
-Disable uptime by removing `SNAP_UPTIME_URL`. Disable `DEPLOY_HOST` too so
-a later main push cannot wake the stack. From the VM, stop the timers, take
-a final backup and verify success before stopping Snap. Use the Compose
-array above with the currently deployed SHA.
+Parking deletes the VM, so Azure bills nothing. The Oracle buckets, the images
+on ghcr.io and the GitHub secrets stay. Stop at any unexpected result.
 
-Removing the uptime variable leaves a skipped workflow run every 30 minutes.
-To suppress those runs while parked, run `gh workflow disable uptime.yml`.
-Run `gh workflow enable uptime.yml` when bringing Snap back online.
+On the operator's computer, turn off deploys and the uptime check, so a later
+push to main doesn't try to reach a VM that's gone:
+
+```sh
+gh variable delete DEPLOY_HOST -R devinder-dev/snap
+gh variable delete SNAP_UPTIME_URL -R devinder-dev/snap
+gh workflow disable uptime.yml -R devinder-dev/snap
+```
+
+Copy the VM's private files to a private folder on the operator's computer:
+`~/snap-deploy/.env`, `backup.env` and `deployed`, `~/edge/.env`, and
+`~/.ssh/authorized_keys` (for the `snap-ci` line). Oracle never shows an S3
+secret key again, so without these files a return needs new keys.
+
+On the VM, stop the timers and the app, take the final backup and test it. A
+good test downloads the same sha256 as the upload and exits 0, or 2 when no
+photo snap was alive. Note the version ID marked `latest`; after parking, the
+14-day lifecycle rule leaves only that version. Use the Compose array above
+with the currently deployed SHA.
 
 ```sh
 sudo systemctl disable --now snap-backup.timer snap-sweep.timer
-sudo systemctl stop snap-backup.service snap-sweep.service
-~/snap-deploy/bin/backup.sh &&
-  flock -n ~/snap-deploy/deploy.lock "${compose[@]}" down
-docker ps --filter label=com.docker.compose.project=snap-prod
+flock -n ~/snap-deploy/deploy.lock "${compose[@]}" stop api worker
+~/snap-deploy/bin/backup.sh
+~/snap-deploy/bin/restore.sh versions | head -3
+~/snap-deploy/bin/restore-test.sh "$version"
 ```
 
-Keep both named volumes and the private environment files. Parking stops
-Snap's containers. The VM and any other projects on it keep running.
-Check backups bucket usage while Snap is parked.
+Clear the DuckDNS record. Azure gives a released IP address to another
+customer, who would otherwise receive Snap's name. The token stays in the
+root-only file and never appears on a command line:
+
+```sh
+sudo systemctl disable --now duckdns.timer
+sudo sh -c '. /etc/duckdns.env; printf "url = \"https://www.duckdns.org/update?domains=%s&token=%s&clear=true\"\n" "$DUCKDNS_DOMAIN" "$DUCKDNS_TOKEN" | curl -fsS --config -'
+```
+
+From the server checkout, check that the plan removes the 8 resources, then
+destroy them. The disk, the public IP, the SSH host keys and the certificates
+go with the VM. Check the student credit the next day: Azure's cost analysis
+should stop on the day of the destroy.
+
+```sh
+terraform -chdir=azure plan -destroy        # 8 to destroy
+terraform -chdir=azure destroy
+```
 
 ## Bring it back
 
-If the named volumes survived, deploy the desired compatible SHA using the
-same settings. Verify readiness with a bounded retry to allow the edge to
-discover the route. Re-enable timers and GitHub variables when ready.
+Parking deleted the VM, so Snap always comes back on a new one, with a new IP
+address and new SSH host keys. Keep uptime, CI deploys and the timers off until
+the restore passes: a backup of an empty database would become `latest`, and
+the real one would expire 14 days later.
 
-```sh
-~/snap-deploy/bin/deploy.sh "$sha"
-curl -fsS --retry 5 --retry-all-errors "https://$snap_host/health/ready"
-sudo systemctl enable --now snap-backup.timer snap-sweep.timer
-```
+1. Provision the VM and the edge as above. DuckDNS follows the new address once
+   `/etc/duckdns.env` is filled in again. Compare the VM's SSH host key with its
+   boot log before trusting it.
+2. Install the scripts and files as in "Install, deploy and enable jobs", with
+   the saved `.env`, `backup.env` and `snap-ci` key line. Skip that section's
+   last block (deploy, seed-demo, timers): the restore below replaces it.
+3. Restore the database and deploy, as below. Then check the demo accounts and
+   a chat.
+4. Enable the timers, run `bin/backup.sh` once and check that the new version is
+   `latest`.
+5. Pin the new host key in `DEPLOY_KNOWN_HOSTS`, set `DEPLOY_HOST` and
+   `SNAP_UPTIME_URL` again, and run `gh workflow enable uptime.yml`.
 
-If the database volume was lost, bring up **only Postgres** using the selected
-release files. On a replacement VM, first put a trusted SHA's Compose and
-RabbitMQ files into `~/snap-deploy/releases/$sha` using `git archive` from the
-trusted checkout. Use the same operator and S3 credentials as before,
-or provision replacement keys. Leave uptime, CI deployment and timers off
-until the restore succeeds.
+Bring up **only Postgres** using the selected release files. On the new VM,
+first put a trusted SHA's Compose and RabbitMQ files into
+`~/snap-deploy/releases/$sha` using `git archive` from the trusted checkout.
 
 ```sh
 cd ~/snap-deploy
