@@ -15,11 +15,6 @@
  * ("Invalid password!"), and routing them through here would sign the user out
  * mid-login. They call `signIn`/`signUp` from `useAuth` with their own try/catch.
  *
- * Why this rather than a callback registered into `lib/api.ts`: on Wednesday that
- * file is replaced wholesale, possibly by someone else's version. A hook there
- * would vanish silently. `ApiError.code === 401` is part of the binding contract
- * and cannot.
- *
  * Note the real client already refreshes once and replays on a 401, so a 401 that
  * reaches this point means the refresh failed too — logging out is correct.
  */

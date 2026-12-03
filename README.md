@@ -13,11 +13,14 @@ Traefik** — the backend runs as three copies behind one address.
 > through RabbitMQ, and a worker deletes each snap when its 24-hour timer runs out, with retries,
 > a dead-letter queue and an hourly safety-net sweep. GitHub Actions starts that whole stack and
 > runs the end-to-end test on every push, then publishes the images to ghcr.io and deploys them
-> without downtime. It runs live on a small cloud server, where a load test and crash tests
-> measured how much it takes (see [How much it can take](#how-much-it-can-take)).
+> without downtime. On a live cloud server, a load test, crash tests and a restore drill measured
+> it (see [How much it can take](#how-much-it-can-take)). Between showings the server is parked,
+> so it costs nothing (see [Running for real](#running-for-real)). The app works end to end; its
+> look gets more work later.
 
 ## How it works
 
+- [Why it's built this way: the architecture decisions](docs/architecture-decisions.md)
 - [Production stack and the shared edge](docs/how-it-works/production-stack.md)
 - [Deploy and roll back while Snap is serving](docs/how-it-works/deploy.md)
 - [Backups and restore](docs/how-it-works/backups.md)
@@ -52,7 +55,7 @@ flowchart LR
 This can't simply be copied onto more servers: each user's socket lives in **one** server's
 memory, so a message saved by server 1 can't be pushed to someone connected to server 2.
 
-## Where it's going — three copies behind Traefik
+## Where it is now — three copies behind Traefik
 
 ```mermaid
 flowchart TB
@@ -77,9 +80,10 @@ pushes it. No sticky sessions needed — the app connects over WebSocket only.
 docker compose runs everything on one server: it restarts a copy that crashes, and Traefik only
 sends traffic to the copies that are healthy. Neither knows which copy holds whose socket —
 that's RabbitMQ's job. Docker compose rather than Kubernetes on purpose: three copies on one
-server are enough to prove that every push reaches its phone, with far less to run.
+server are enough to prove that every push reaches its phone, with far less to run. This and
+the other choices, with what each one costs: [architecture decisions](docs/architecture-decisions.md).
 
-### Following one message across servers
+### Following one message across copies
 
 ```mermaid
 sequenceDiagram
@@ -125,6 +129,40 @@ sequenceDiagram
 An hourly sweep (`bun run sweep`, run by cron on the server) deletes anything the timer missed,
 so a lost or dead-lettered job never leaves a photo behind.
 
+## Running for real
+
+```mermaid
+flowchart LR
+    subgraph vm["One cloud VM: 2 Arm vCPUs, 4 GB"]
+        traefik["Traefik: HTTPS, health checks"] --> api["3 api copies"]
+        deploy["deploy.sh"] -->|"pull by commit SHA, start new, drain old"| api
+        api <--> mq["RabbitMQ"]
+        mq <--> worker["Worker"]
+        api --> pg[("PostgreSQL")]
+        timers["Timers: nightly backup, hourly sweep"]
+    end
+    phone["Expo app"] -->|"HTTPS + WebSocket"| traefik
+    ci["GitHub Actions"] -->|"SSH: deploy one commit"| deploy
+    ci -->|"images"| ghcr[("ghcr.io")]
+    api -->|"S3 API"| photos[("Oracle photos bucket")]
+    timers -->|"Postgres dump"| backups[("Oracle backups bucket")]
+```
+
+- **Where.** One VM with 2 Arm vCPUs and 4 GB on Azure for Students credit, because Oracle's
+  free Arm VMs had no capacity. Photos and backups live in Oracle Object Storage, reached
+  through its S3 API. Both clouds are Terraform in the shared
+  [`server`](https://github.com/devinder-dev/server) repository, which also runs the Traefik
+  edge with Let's Encrypt certificates.
+- **Deploys.** Every push to `main` that passes CI is deployed: the new copies start, turn
+  healthy, and the old ones drain. A probe sending requests through two live deploys got
+  HTTP 200 for 1,727 of 1,727 and 1,631 of 1,631. [Deploy](docs/how-it-works/deploy.md)
+- **Backups.** A nightly dump goes to a versioned bucket. The restore drill loaded a backup
+  into a throwaway database and fetched its photo: 1/1 HTTP 200.
+  [Backups](docs/how-it-works/backups.md)
+- **Cost.** About $1 a day while it runs. Between showings it is parked: a final backup, then
+  `terraform destroy`, and nothing is billed. Bringing it back is `terraform apply` and a
+  restore. [Runbook](docs/deployment.md)
+
 ## How much it can take
 
 Measured on the live server (2 vCPUs, 4 GB), with 100 test users sending chat messages from a
@@ -145,11 +183,14 @@ the first runs made: [load test](docs/how-it-works/load-test.md).
 ## Repository
 
 ```
-backend/          Fastify API on Bun — routes, services, Postgres repository, S3, socket.io
+backend/          Fastify API on Bun — routes, services, Postgres repository, S3, socket.io, RabbitMQ
   db/migrations/  SQL migrations (dbmate)
+  scripts/        the e2e and load tests, the sweep, migrations, the restore photo check
 snap/             Expo app (SDK 54, expo-router) — runs in Expo Go
-infra/            Traefik and RabbitMQ settings
-compose.*.yml     the stack in containers: laptop (stack) and GitHub Actions (ci)
+infra/            Traefik and RabbitMQ settings; the server's deploy, backup, restore and sweep
+                  scripts and their timers
+docs/             how each part works, and why it's built this way
+compose.*.yml     the stack in containers: laptop (stack), GitHub Actions (ci), the server (prod)
 ```
 
 ## Run it locally
@@ -164,7 +205,7 @@ cp .env.example .env                  # DATABASE_URL, RABBITMQ_URL, JWT_SECRET_K
 bun install && bun run migrate
 bun run dev                           # http://localhost:3000
 bun run worker                        # in a second terminal: deletes snaps when their 24 h are up
-bun run e2e                           # in a third terminal: 67 end-to-end checks
+bun run e2e                           # in a third terminal: 69 end-to-end checks
 
 cd ../snap
 cp .env.example .env                  # EXPO_PUBLIC_API_URL = your computer's LAN address

@@ -12,7 +12,7 @@ import { log } from '../utils/logger'
 // the old connection. So setup() below runs after every successful connect: it
 // opens a fresh confirm channel, declares the topology again (which also
 // rebuilds a RabbitMQ that came back empty), and starts this process's own
-// consumers again: the API's relay, and from Step 4 the worker.
+// consumers again: the API's relay, or the worker's job consumer.
 
 // Starts a process's consumers on a fresh connection. Runs on every
 // (re)connect, after the topology exists and before publishing opens. It gets
@@ -68,7 +68,7 @@ export function queueStopping(): boolean {
     return stopping
 }
 
-// `clientName` shows in the web UI's Connections tab, e.g. snap-api@<pod name>.
+// `clientName` shows in the web UI's Connections tab, e.g. snap-api@<container id>.
 // `onReady` runs after each connection amqplib has accepted — setup done, its
 // own watching in place — never for an attempt that failed half-way.
 export async function connectQueue(clientName: string, onConnect?: OnConnect, onReady?: () => void): Promise<void> {
@@ -194,8 +194,8 @@ export function createSetup(onConnect?: OnConnect): (model: ChannelModel) => Pro
 function onConnectFailed(err: AmqpError): void {
     // Step 1: A setup mistake: a wrong password, or a queue whose settings
     // changed. Waiting can't fix either, so stop loudly, like a missing S3_*
-    // variable does. In Kubernetes the crash stops a bad rollout, and a restart
-    // reads the Secret again, which fixes a password changed while running.
+    // variable does. New API copies that crash never turn healthy, so a deploy
+    // keeps the old ones serving; a restart reads .env again.
     const setupMistake = err.code === 406 || err.message.includes('ACCESS-REFUSED')
 
     if (setupMistake) {

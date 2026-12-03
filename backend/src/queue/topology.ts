@@ -83,8 +83,8 @@ export async function declareTopology(channel: Channel): Promise<void> {
     await channel.assertQueue(QUEUES.unrouted, PARKING)
 
     // Only snap.created starts a timer. The live-push bindings (message.*,
-    // snap.*, friend.*) belong to each API copy's own queue, which arrives with
-    // the relay in Step 3. Fanout exchanges ignore the routing key, hence ''.
+    // snap.*, friend.*) belong to each API copy's own queue, which the relay
+    // declares (websocket/relay.ts). Fanout exchanges ignore the routing key, hence ''.
     // snap.retry.wait has no binding: the worker sends to it by name.
     await channel.bindQueue(QUEUES.expiryWait, EXCHANGES.events, SNAP_CREATED)
     await channel.bindQueue(QUEUES.expire, EXCHANGES.expire, '')

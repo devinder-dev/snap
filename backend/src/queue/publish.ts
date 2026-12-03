@@ -18,9 +18,9 @@ function logDrop(routingKey: RoutingKey, reason: string): void {
     log.warn({ routingKey, reason }, '⚠️ Dropped live event')
 }
 
-// What services call after a write is committed to Postgres (Step 3 wires them up).
+// What services call after a write is committed to Postgres.
 //
-// Fire-and-forget, like the socket emits it will replace: it returns nothing,
+// Fire-and-forget, like a socket emit: it returns nothing,
 // never throws, and never makes a request wait for RabbitMQ. While RabbitMQ is
 // down the event is logged and dropped: the app refetches
 // when its socket reconnects, and the hourly sweep catches snaps that missed

@@ -8,16 +8,9 @@ import { io, type Socket } from 'socket.io-client'
 //   LOAD_BASE_URL=https://<host> LOAD_USERS_FILE=users.json LOAD_PASSWORD_FILE=password \
 //     bun scripts/load-test.ts
 //
-// Every user opens one socket, like an open app. Then messages go out at a
-// fixed rate in steps (10, 25, 50, … a second), whether or not the server keeps
-// up: waiting for each answer would hide an overloaded server by slowing the
-// sender down, instead of showing it as growing delivery times.
-//
-//   delivery time = the recipient's socket received it − just before the send
-//
-// Both moments are measured here, on one clock. Each message's text carries the
-// run and a number, so a push can be matched even if it arrives before the HTTP
-// answer (it can: the push goes out as soon as the message is saved).
+// Messages go out at a fixed rate whether or not the server keeps up, so an
+// overloaded server shows as growing delivery times instead of a slower sender.
+// The method and the numbers: docs/how-it-works/load-test.md.
 //
 // Settings (environment):
 //   LOAD_BASE_URL       required, e.g. https://snap.example.com
@@ -26,15 +19,9 @@ import { io, type Socket } from 'socket.io-client'
 //   LOAD_STEPS          messages a second per step   (default 10,25,50,100,200,400)
 //   LOAD_STEP_SECONDS   length of each step          (default 60)
 //   LOAD_REPORT         where to write the JSON report (optional)
-//   BUN_CONFIG_MAX_HTTP_REQUESTS  Bun's own cap on open connections; set it (32 works)
-//
-// Why the cap: by default Bun's fetch opens a new HTTPS connection for every request
-// that has to wait, up to 256, and closes them again when idle. Each new one is a TLS
-// handshake at the proxy. On the live server, 223 new connections in 5 s cost Traefik
-// more than a whole core and made the test measure handshakes instead of Snap. Real
-// phones keep one long-lived connection each. With a cap, extra requests wait briefly
-// on this machine instead, and that wait still counts in the delivery time. Before
-// each step, a burst of requests opens the whole pool, so no step starts with handshakes.
+//   BUN_CONFIG_MAX_HTTP_REQUESTS  Bun's cap on open connections; set it (32 works).
+//                       Without it, Bun opens a new TLS connection for every waiting
+//                       request, and the test measures handshakes instead of Snap.
 
 type Users = { run: string; pairs: [string, string][] }
 type Tokens = { access: string; refresh: string; at: number }

@@ -36,8 +36,8 @@ export type FriendListEntry = PublicUser & {
     mutual: boolean
 }
 
-// Someone who added you and whom you haven't added back — the third row of the
-// friendship table in UPPGIFT.md, the one deliberately absent from getFriends.
+// Someone who added you and whom you haven't added back: the one friendship
+// state the API spec deliberately leaves out of getFriends.
 //
 // Unlike FriendListEntry, created_at here is when the *request* was made
 // (friendships.created_at), not when the account was created: a request list is

@@ -20,8 +20,8 @@ import type { MessageReceivedPayload } from './types'
 // fire-and-forget: never awaited, and it never throws into the request path.
 //
 // Nothing else touches the socket server, so replacing socket.io with
-// @fastify/websocket (UPPGIFT.md item 15) means rewriting the emit half of this
-// file and index.ts — and nothing in services.ts.
+// @fastify/websocket would mean rewriting the emit half of this file and
+// index.ts, and nothing in services.ts.
 
 // ── Step 1: Publish (called by services) ─────────────────
 

@@ -49,8 +49,8 @@ export const config = {
     trustProxyHops: wholeNumber('TRUST_PROXY_HOPS', 0),
 
     // Names this process in RabbitMQ: the connection name in the web UI and the
-    // appId on every event it publishes. In Kubernetes the hostname is the pod
-    // name, which is exactly what you want to see there.
+    // appId on every event it publishes. In a container the hostname is its short
+    // container id, the same one `docker ps` shows.
     instanceId: process.env.INSTANCE_ID || hostname(),
 
     // How long a snap lives. The API stamps expires_at with it and the topology
